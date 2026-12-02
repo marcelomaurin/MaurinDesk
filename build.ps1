@@ -1,4 +1,4 @@
-param([string]$Lazarus = 'C:\lazarus\lazbuild.exe')
+﻿param([string]$Lazarus = 'C:\lazarus\lazbuild.exe')
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
@@ -13,15 +13,15 @@ try {
     $manifest = [ordered]@{
         version = $version; platform = 'windows-x64'; filename = 'MaurinDesk.exe'
         bytes = $binary.Length; sha256 = $hash; lazarus = '4.6'; fpc = '3.2.2'
-        build_date = (Get-Date -Format 'yyyy-MM-dd'); stage = 'bidirectional-file-manager'
+        build_date = (Get-Date -Format 'yyyy-MM-dd'); stage = 'remote-password-access'
     }
     $manifest | ConvertTo-Json | Set-Content -LiteralPath 'bin/manifest.json' -Encoding utf8
     $update = [ordered]@{
         version = $version; platform = 'windows-x64'; filename = 'MaurinDesk.exe'
         download_url = 'https://raw.githubusercontent.com/marcelomaurin/MaurinDesk/fila/bin/MaurinDesk.exe'
         bytes = $binary.Length; sha256 = $hash; build_date = $manifest.build_date
-        minimum_api_schema = '0.9'
-        release_notes = 'Transferir arquivos acessivel na barra responsiva do visualizador e na sessao ativa, com envio e recebimento para a pasta escolhida.'
+        minimum_api_schema = '0.10'
+        release_notes = 'Configuracao de acesso remoto por senha (flag e senha protegida) e aviso discreto no canto da tela com IP remoto quando conectado por senha.'
     }
     $update | ConvertTo-Json | Set-Content -LiteralPath 'update.json' -Encoding utf8
     Write-Output "Gerado bin/MaurinDesk.exe v$version e metadados de atualização."

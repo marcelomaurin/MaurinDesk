@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.6.8"
+  #define AppVersion "0.6.9"
 #endif
 
 [Setup]
@@ -36,7 +36,7 @@ Name: "desktopicon"; Description: "Criar ícone na Área de Trabalho"; GroupDesc
 Source: "..\bin\MaurinDesk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\bin\libssl-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\bin\libcrypto-3-x64.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\bin\MaurinDesk.ini"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
+Source: "..\bin\MaurinDesk.ini"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist skipifsourcedoesntexist
 
 [Icons]
 Name: "{autoprograms}\MaurinDesk"; Filename: "{app}\MaurinDesk.exe"; Comment: "MaurinDesk — acesso remoto assistido"

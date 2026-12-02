@@ -165,6 +165,7 @@ final class Api {
         }
         return ['id'=>$s['id'],'state'=>$s['state'],'requester_id'=>$s['requester_id'],
             'host_id'=>$s['host_id'],'requester_key'=>$r['public_key'],'requester_name'=>$r['display_name'],
+            'auth_mode'=>$s['auth_mode']??'consent','requester_ip'=>$s['requester_ip']??null,
             'requested_permissions'=>json_decode($s['requested'],true),
             'granted_permissions'=>json_decode($s['granted'],true),
             'expires_at'=>gmdate('Y-m-d\TH:i:s\Z',(int)$s['expires_at']),
@@ -310,7 +311,7 @@ final class Api {
         return ['status' => 'ok', 'frame_id' => $frameId];
     }
 
-    private function getRelayFrame(array $session, string $deviceId): array {
+    private function getRelayFrame(array $session, string $deviceId, ?int $lastFrameId = null): array {
         $this->requireRelaySession($session, 'screen.view');
         if ($deviceId === $session['requester_id'])
             $this->auditOnce('relay.viewer_polling',$deviceId,$session['id']);
@@ -318,7 +319,11 @@ final class Api {
         if (!$row) return ['status' => 'no_frame', 'frame_id' => 0, 'frame_data' => ''];
         if ($deviceId === $session['requester_id'])
             $this->auditOnce('relay.first_frame_served',$deviceId,$session['id']);
-        return ['status' => 'ok', 'frame_id' => (int)$row['frame_id'], 'frame_data' => $row['frame_data'], 'updated_at' => (int)$row['updated_at']];
+        $frameId = (int)$row['frame_id'];
+        if ($lastFrameId !== null && $lastFrameId > 0 && $frameId === $lastFrameId) {
+            return ['status' => 'unchanged', 'frame_id' => $frameId, 'frame_data' => '', 'updated_at' => (int)$row['updated_at']];
+        }
+        return ['status' => 'ok', 'frame_id' => $frameId, 'frame_data' => $row['frame_data'], 'updated_at' => (int)$row['updated_at']];
     }
 
     private function postRelayInput(array $session, string $deviceId, array $body): array {
@@ -457,10 +462,32 @@ final class Api {
             $device=null;
             if ($method==='POST' && $path==='/devices') $this->limit('register:'.hash('sha256',$ip),5,3600);
             else $device=$this->authenticate($headers);
+            if ($device && preg_match('#^/sessions/([a-f0-9-]{36})/(relay_frame|relay_input)$#D',$path,$rm)) {
+                $s=$this->session($rm[1],$device['id']);
+                $action=$rm[2];
+                $lastFrameHeader=$headers['x-last-frame-id']??null;
+                $lastFrameId=(is_string($lastFrameHeader) && ctype_digit($lastFrameHeader)) ? (int)$lastFrameHeader : null;
+                if ($method==='POST' && $action==='relay_frame') $data=$this->postRelayFrame($s,$device['id'],$body);
+                elseif ($method==='GET' && $action==='relay_frame') $data=$this->getRelayFrame($s,$device['id'],$lastFrameId);
+                elseif ($method==='POST' && $action==='relay_input') {
+                    $this->db->beginTransaction(); $transaction=true;
+                    $data=$this->postRelayInput($s,$device['id'],$body);
+                    $this->db->commit(); $transaction=false;
+                } elseif ($method==='GET' && $action==='relay_input') {
+                    $this->db->beginTransaction(); $transaction=true;
+                    $data=$this->getRelayInput($s,$device['id']);
+                    $this->db->commit(); $transaction=false;
+                } else $this->fail(404,'NOT_FOUND','Rota nao encontrada.');
+                foreach ($this->pendingLogs as $log) $this->serverLog($log);
+                return [200,['data'=>$data,'request_id'=>$requestId]];
+            }
             if ($method==='POST' && $path==='/sessions') {
                 $this->limit('request:'.$device['id'],10,60);
                 if (isset($body['target_key']) && is_string($body['target_key']))
                     $this->limit('target:'.$body['target_key'],5,60);
+            }
+            if ($method==='POST' && preg_match('#^/sessions/([a-f0-9-]{36})/auth$#D',$path,$authMatch)) {
+                $this->limit('session_auth:'.$device['id'],10,60);
             }
             $this->beginWrite(); $transaction=true;
             // Recheck inside the write transaction, so concurrent expiry cannot be bypassed.
@@ -490,10 +517,34 @@ final class Api {
                     if (!preg_match('/^\d+\.\d+\.\d+(?:\.\d+)?$/D',$version)) $this->fail(400,'VALIDATION_ERROR','Versao invalida.');
                     $this->run('UPDATE devices SET app_version=? WHERE id=?',[$version,$device['id']]);
                 }
+                if (array_key_exists('remote_access_enabled',$body)) {
+                    if (!is_bool($body['remote_access_enabled']))
+                        $this->fail(400,'VALIDATION_ERROR','remote_access_enabled deve ser booleano.');
+                    $enabled=$body['remote_access_enabled'] ? 1 : 0;
+                    if (array_key_exists('remote_access_password_hash',$body)) {
+                        $pwHash=$body['remote_access_password_hash'];
+                        if (!is_string($pwHash) || ($pwHash!=='' && !preg_match('/^[a-f0-9]{64}$/D',$pwHash)))
+                            $this->fail(400,'VALIDATION_ERROR','Hash de senha invalido.');
+                        $storedHash=$pwHash!=='' ? password_hash($pwHash,PASSWORD_DEFAULT) : null;
+                        if ($enabled===1 && $storedHash===null)
+                            $this->fail(400,'VALIDATION_ERROR','Senha obrigatoria para acesso remoto.');
+                        $this->run('UPDATE devices SET remote_access_enabled=?,remote_access_hash=? WHERE id=?',
+                            [$enabled,$storedHash,$device['id']]);
+                    } else {
+                        if ($enabled===1 && empty($device['remote_access_hash'])) {
+                            $this->run('UPDATE devices SET remote_access_enabled=0 WHERE id=?',[$device['id']]);
+                        } else {
+                            $this->run('UPDATE devices SET remote_access_enabled=? WHERE id=?',[$enabled,$device['id']]);
+                        }
+                    }
+                }
                 $this->run('UPDATE devices SET last_seen=? WHERE id=?',[$this->now,$device['id']]);
                 $this->run("UPDATE sessions SET expires_at=? WHERE (requester_id=? OR host_id=?) AND state IN ('accepted','connecting','active')",
                     [$this->now+600,$device['id'],$device['id']]);
-                $data=['server_time'=>gmdate('Y-m-d\TH:i:s\Z',$this->now),'next_heartbeat_seconds'=>15];
+                $fresh=$this->run('SELECT remote_access_enabled,remote_access_hash FROM devices WHERE id=?',[$device['id']])->fetch();
+                $data=['server_time'=>gmdate('Y-m-d\TH:i:s\Z',$this->now),'next_heartbeat_seconds'=>15,
+                    'remote_access_enabled'=>(bool)($fresh['remote_access_enabled']??false),
+                    'remote_access_configured'=>!empty($fresh['remote_access_hash'])];
             } elseif ($method==='GET' && $path==='/desktop') {
                 $data=(new DesktopData($this->db,$this->now))->dashboard($device);
             } elseif ($method==='PATCH' && $path==='/devices/me') {
@@ -515,27 +566,54 @@ final class Api {
                 $key=$this->text($body,'target_key',10);
                 if (!preg_match('/^[0-9]{10}$/D',$key)) $this->fail(400,'VALIDATION_ERROR','Chave deve ter 10 dígitos.');
                 $perms=$this->permissions($body['requested_permissions']??null);
-                $host=$this->run('SELECT id FROM devices WHERE public_key=? AND last_seen>? AND token_expires>?',
+                $host=$this->run('SELECT id,remote_access_enabled,remote_access_hash FROM devices WHERE public_key=? AND last_seen>? AND token_expires>?',
                     [$key,$this->now-45,$this->now])->fetch();
                 if (!$host) $this->fail(404,'TARGET_UNAVAILABLE','Destino indisponível.');
                 if ($host['id']===$device['id']) $this->fail(400,'VALIDATION_ERROR','Não conecte à própria máquina.');
+                $pwHash=$body['remote_password_hash']??null;
                 $id=self::uuid();
-                $this->run("INSERT INTO sessions(id,requester_id,host_id,state,requested,granted,created_at,expires_at) VALUES(?,?,?,'pending',?,'[]',?,?)",
-                    [$id,$device['id'],$host['id'],json_encode($perms),$this->now,$this->now+60]);
-                $this->audit('session.requested',$device['id'],$id);
-                $data=$this->view($this->session($id,$device['id'])); $status=201;
+                if ($pwHash!==null && $pwHash!=='') {
+                    if (!is_string($pwHash) || !preg_match('/^[a-f0-9]{64}$/D',$pwHash))
+                        $this->fail(400,'VALIDATION_ERROR','Formato de senha inválido.');
+                    if (empty($host['remote_access_enabled']) || empty($host['remote_access_hash']))
+                        $this->fail(403,'REMOTE_ACCESS_DISABLED','Acesso remoto por senha não está habilitado neste computador.');
+                    if (!password_verify($pwHash,$host['remote_access_hash']))
+                        $this->fail(403,'INVALID_PASSWORD','Senha de acesso remoto incorreta.');
+                    if ($this->run("SELECT id FROM sessions WHERE host_id=? AND state IN ('accepted','connecting','active') AND expires_at>?",
+                        [$host['id'],$this->now])->fetch()) $this->fail(409,'HOST_BUSY','Host ocupado.');
+                    $this->run("INSERT INTO sessions(id,requester_id,host_id,state,requested,granted,auth_mode,requester_ip,created_at,expires_at) VALUES(?,?,?,'accepted',?,?,'password',?,?,?)",
+                        [$id,$device['id'],$host['id'],json_encode($perms),json_encode($perms),$ip,$this->now,$this->now+600]);
+                    $this->audit('session.requested',$device['id'],$id);
+                    $this->audit('session.accepted_password',$device['id'],$id);
+                    $data=$this->view($this->session($id,$device['id']));
+                    $status=201;
+                } else {
+                    $this->run("INSERT INTO sessions(id,requester_id,host_id,state,requested,granted,auth_mode,requester_ip,created_at,expires_at) VALUES(?,?,?,'pending',?,'[]','consent',?,?,?)",
+                        [$id,$device['id'],$host['id'],json_encode($perms),$ip,$this->now,$this->now+60]);
+                    $this->audit('session.requested',$device['id'],$id);
+                    $data=$this->view($this->session($id,$device['id']));
+                    $data['remote_access_available']=!empty($host['remote_access_enabled']) && !empty($host['remote_access_hash']);
+                    $status=201;
+                }
             } elseif ($method==='GET' && $path==='/sessions/incoming') {
                 $rows=$this->run("SELECT * FROM sessions WHERE host_id=? AND state='pending' ORDER BY created_at,id LIMIT 100",
                     [$device['id']])->fetchAll();
                 $data=['items'=>array_map(fn($s)=>$this->view($s),$rows),'server_time'=>gmdate('c',$this->now)];
                 foreach ($rows as $incoming) $this->auditOnce('session.delivered',$device['id'],$incoming['id']);
+                $active=$this->run("SELECT * FROM sessions WHERE host_id=? AND state IN ('accepted','connecting','active') AND expires_at>? ORDER BY created_at DESC,id DESC LIMIT 1",
+                    [$device['id'],$this->now])->fetch();
+                if ($active) {
+                    $activeView=$this->view($active);
+                    $activeView['communication']=$this->communication($active);
+                    $data['active_session']=$activeView;
+                }
             } elseif (preg_match('#^/sessions/([a-f0-9-]{36})/files/(commands|transfers)(?:/([a-f0-9-]{36})(?:/(claim|[0-9]{1,4}))?)?$#D',$path,$m)) {
                 $s=$this->session($m[1],$device['id']);
                 $data=(new FileExchange($this->db,$this->now))->handle($method,$s,$device['id'],$m[2],$m[3]??null,$m[4]??null,$body);
             } elseif (preg_match('#^/sessions/([a-f0-9-]{36})/clipboard(?:/([a-f0-9-]{36})(?:/([0-9]{1,4}))?)?$#D',$path,$m)) {
                 $s=$this->session($m[1],$device['id']);
                 $data=(new ClipboardData($this->db,$this->now))->handle($method,$s,$device['id'],$body,$m[2]??null,isset($m[3])?(int)$m[3]:null);
-            } elseif (preg_match('#^/sessions/([a-f0-9-]{36})(?:/(decision|cancel|close|peer|port|relay_frame|relay_input))?$#D',$path,$m)) {
+            } elseif (preg_match('#^/sessions/([a-f0-9-]{36})(?:/(decision|cancel|close|auth|peer|port|relay_frame|relay_input))?$#D',$path,$m)) {
                 $s=$this->session($m[1],$device['id']); $action=$m[2]??'';
                 if ($method==='GET' && $action==='') {
                     $data=$this->view($s);
@@ -558,6 +636,25 @@ final class Api {
                         $this->run('DELETE FROM file_transfers WHERE session_id=?',[$s['id']]);
                         $this->run('DELETE FROM file_commands WHERE session_id=?',[$s['id']]);
                     }
+                    $data=$this->view($this->session($s['id'],$device['id']));
+                } elseif ($method==='POST' && $action==='auth') {
+                    if ($s['requester_id']!==$device['id'])
+                        $this->fail(403,'FORBIDDEN','Somente o solicitante pode autenticar com senha.');
+                    if ($s['state']==='expired') $this->fail(410,'SESSION_EXPIRED','Pedido expirado.');
+                    if ($s['state']!=='pending') $this->fail(409,'INVALID_STATE','Pedido já decidido.');
+                    $pwHash=$this->text($body,'remote_password_hash',64);
+                    if (!preg_match('/^[a-f0-9]{64}$/D',$pwHash))
+                        $this->fail(400,'VALIDATION_ERROR','Formato de senha inválido.');
+                    $host=$this->run('SELECT id,remote_access_enabled,remote_access_hash FROM devices WHERE id=?',[$s['host_id']])->fetch();
+                    if (!$host || empty($host['remote_access_enabled']) || empty($host['remote_access_hash']))
+                        $this->fail(403,'REMOTE_ACCESS_DISABLED','Acesso remoto por senha não está habilitado neste computador.');
+                    if (!password_verify($pwHash,$host['remote_access_hash']))
+                        $this->fail(403,'INVALID_PASSWORD','Senha de acesso remoto incorreta.');
+                    if ($this->run("SELECT id FROM sessions WHERE host_id=? AND state IN ('accepted','connecting','active') AND expires_at>?",
+                        [$s['host_id'],$this->now])->fetch()) $this->fail(409,'HOST_BUSY','Host ocupado.');
+                    $this->run("UPDATE sessions SET state='accepted',granted=requested,auth_mode='password',requester_ip=?,expires_at=?,ended_at=NULL WHERE id=?",
+                        [$ip,$this->now+600,$s['id']]);
+                    $this->audit('session.accepted_password',$device['id'],$s['id']);
                     $data=$this->view($this->session($s['id'],$device['id']));
                 } elseif ($method==='POST' && in_array($action,['decision','cancel'],true)) {
                     if ($action==='decision' && $s['host_id']!==$device['id'])
@@ -592,7 +689,10 @@ final class Api {
             foreach ($this->pendingLogs as $log) $this->serverLog($log);
             return [$status,['data'=>$data,'request_id'=>$requestId]];
         } catch(Throwable $e) {
-            if ($transaction) $this->db->exec('ROLLBACK');
+            if ($transaction) {
+                if ($this->db->inTransaction()) $this->db->rollBack();
+                else $this->db->exec('ROLLBACK');
+            }
             $this->serverLog(['event'=>'request.failed','method'=>$method,'route'=>$path,
                 'http_status'=>$e instanceof ApiError?$e->status:503,
                 'code'=>$e instanceof ApiError?$e->errorCode:get_class($e)]);

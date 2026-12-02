@@ -8,6 +8,10 @@ begin
   RequireDerivedFormResource:=False;
   Application.Initialize;
   Application.Title:='MaurinDesk';
+  try
+    Application.Icon.LoadFromResourceName(HInstance,'MAINICON');
+  except
+  end;
   if (ParamCount>=2) and (ParamStr(1)='--render-files') then begin
     FilesForm:=TDeskFileManager.CreateManager(nil,nil);
     if ParamCount>=4 then FilesForm.SetBounds(0,0,StrToInt(ParamStr(3)),StrToInt(ParamStr(4)));

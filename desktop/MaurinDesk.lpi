@@ -6,12 +6,12 @@
   <BuildModes Count="1"><Item1 Name="Default" Default="True"/></BuildModes>
   <VersionInfo>
    <UseVersionInfo Value="True"/>
-   <MajorVersionNr Value="0"/><MinorVersionNr Value="6"/><RevisionNr Value="8"/><BuildNr Value="0"/>
+   <MajorVersionNr Value="0"/><MinorVersionNr Value="6"/><RevisionNr Value="9"/><BuildNr Value="0"/>
    <Language Value="0416"/>
-   <StringTable CompanyName="MaurinSoft" FileDescription="MaurinDesk - Acesso remoto assistido" ProductName="MaurinDesk" ProductVersion="0.6.8" OriginalFilename="MaurinDesk.exe"/>
+   <StringTable CompanyName="MaurinSoft" FileDescription="MaurinDesk - Acesso remoto assistido" ProductName="MaurinDesk" ProductVersion="0.6.9" OriginalFilename="MaurinDesk.exe"/>
   </VersionInfo>
   <RequiredPackages Count="1"><Item1><PackageName Value="LCL"/></Item1></RequiredPackages>
-  <Units Count="18">
+  <Units Count="19">
    <Unit0><Filename Value="MaurinDesk.lpr"/><IsPartOfProject Value="True"/></Unit0>
    <Unit1><Filename Value="umain.pas"/><IsPartOfProject Value="True"/></Unit1>
    <Unit2><Filename Value="uDeskProtocol.pas"/><IsPartOfProject Value="True"/></Unit2>
@@ -30,6 +30,7 @@
    <Unit15><Filename Value="uDeskUpdate.pas"/><IsPartOfProject Value="True"/></Unit15>
    <Unit16><Filename Value="uDeskInstall.pas"/><IsPartOfProject Value="True"/></Unit16>
    <Unit17><Filename Value="uDeskMonitorBar.pas"/><IsPartOfProject Value="True"/></Unit17>
+   <Unit18><Filename Value="uDeskRemoteNotice.pas"/><IsPartOfProject Value="True"/></Unit18>
   </Units>
  </ProjectOptions>
  <CompilerOptions>

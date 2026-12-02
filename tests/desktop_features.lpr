@@ -1,6 +1,6 @@
 program desktop_features;
 {$mode objfpc}{$H+}{$codepage utf8}
-uses Interfaces, Forms, Classes, Windows, SysUtils, Graphics, fpjson, uDeskFileSystem, uDeskClipboardData, uDeskUpdate, setmain;
+uses Interfaces, Forms, Classes, Windows, SysUtils, Graphics, fpjson, uDeskFileSystem, uDeskClipboardData, uDeskUpdate, uDeskHTTP, setmain;
 var Root, SourceDir, DestDir, PackageName, HashFile: string; Paths, Received: TStringList;
     Settings, Reloaded: TSetMain; Data: TJSONObject; Count, IconSize: Integer; Rejected: Boolean; IconModule: HMODULE; LoadedIcon: HICON; LoadedGraphic: TIcon;
 procedure Check(Value: Boolean; const Msg: string);
@@ -62,7 +62,7 @@ begin
     Check(not VersionIsNewer('0.6.4','0.6.6'),'older version does not update');
     Check(not VersionIsNewer('malicious','0.6.6'),'invalid version does not update');
     Check(not VersionIsNewer('0."7".0','0.6.6'),'quoted version does not update');
-    Check(ExecutableVersion(ExpandFileName(Root+'../../bin/MaurinDesk.exe'))='0.6.8.0','executable version resource matches release');
+    Check(ExecutableVersion(ExpandFileName(Root+'../../bin/MaurinDesk.exe'))='0.6.9.0','executable version resource matches release');
     IconModule:=LoadLibraryExW(PWideChar(UTF8Decode(ExpandFileName(Root+'../../bin/MaurinDesk.exe'))),0,LOAD_LIBRARY_AS_DATAFILE);
     Check(IconModule<>0,'executable resources available');
     try
@@ -87,14 +87,17 @@ begin
     Settings:=TSetMain.Create(Root+'Settings','');
     try
       Settings.ServerURL:='https://example.org/MaurinDesk/api'; Settings.Language:='es';
-      Settings.StartWithWindows:=True; Settings.AutoUpdate:=False; Settings.StreamPort:=9876; Settings.Save;
+      Settings.StartWithWindows:=True; Settings.AutoUpdate:=False; Settings.StreamPort:=9876;
+      Settings.AllowRemoteAccess:=True; Settings.RemoteAccessPassword:='Senha@2026!'; Settings.Save;
       Reloaded:=TSetMain.Create(Root+'Settings','');
       try
         Check(Reloaded.ServerURL=Settings.ServerURL,'fsetmain persists server URL');
         Check((Reloaded.Language='es') and (Reloaded.StreamPort=9876),'fsetmain persists language and port');
         Check(Reloaded.StartWithWindows and not Reloaded.AutoUpdate,'fsetmain persists startup and updater choices');
+        Check(Reloaded.AllowRemoteAccess and (Reloaded.RemoteAccessPassword='Senha@2026!'),'fsetmain persists remote access flag and protected password');
       finally Reloaded.Free; end;
     finally Settings.Free; end;
+    Check(Length(DeskRemotePasswordDigest('segredo123'))=64,'remote password digest produces SHA-256 hex');
     WriteLn(Count,' desktop feature assertions passed');
   except on E: Exception do begin WriteLn(E.Message); Halt(1); end; end;
 end.

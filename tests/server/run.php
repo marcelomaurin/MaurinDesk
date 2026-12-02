@@ -88,6 +88,21 @@ check($st===403,'host cannot cancel as requester');
 check($st===200,'requester cancellation');
 [$st]=callApi('POST','/sessions/'.$id3.'/credentials',[],$client);
 check($st===404,'unimplemented media credentials fail closed');
+
+// Password-based remote access & requester IP tracking
+$pwHash=hash('sha256','MaurinDeskRemote:segredo123');
+$wrongHash=hash('sha256','MaurinDeskRemote:errada');
+[$st,$r]=callApi('POST','/devices/heartbeat',['remote_access_enabled'=>true,'remote_access_password_hash'=>$pwHash],$host);
+check($st===200 && $r['data']['remote_access_enabled']===true && $r['data']['remote_access_configured']===true,'host enables password remote access');
+[$st,$r]=callApi('POST','/sessions',$body+['remote_password_hash'=>$wrongHash],$client);
+check($st===403,'wrong remote password rejected');
+[$st,$r]=$api->handle('POST','/sessions',['authorization'=>'Bearer '.$client['device_token'],'idempotency-key'=>Api::uuid()],$body+['remote_password_hash'=>$pwHash],'203.0.113.42');
+check($st===201 && $r['data']['state']==='accepted' && $r['data']['auth_mode']==='password' && $r['data']['requester_ip']==='203.0.113.42','valid password auto-accepts session and records remote IP');
+[$st,$r]=callApi('GET','/sessions/incoming',[],$host);
+check($st===200 && isset($r['data']['active_session']) && $r['data']['active_session']['auth_mode']==='password' && $r['data']['active_session']['requester_ip']==='203.0.113.42','host receives active password session and requester IP');
+[$st]=callApi('POST','/sessions/'.$r['data']['active_session']['id'].'/close',['reason'=>'done'],$host);
+check($st===200,'close password session');
+
 $hash=$db->query('SELECT token_hash FROM devices LIMIT 1')->fetchColumn();
 check(!in_array($hash,[$host['device_token'],$client['device_token']],true),'tokens hashed');
 $now+=2592001;

@@ -1,5 +1,12 @@
 # Histórico
 
+## 0.6.9 — 02/12/2026
+
+- Configurações (`desktop/uDeskSettings.pas` e `desktop/setmain.pas`): adicionados a flag **Permitir acesso remoto com senha** e o campo **Senha de acesso remoto** (armazenada protegida por DPAPI no Windows).
+- Acesso remoto por senha (`server/api/011_remote_access.*.sql`, `Schema.php` 0.10, `Api.php`, `desktop/umain.pas`, `desktop/uDeskHTTP.pas`): autenticação de sessão sem confirmação manual quando habilitado no host, com prompt de senha mascarada no controlador e registro do IP de origem do acesso remoto.
+- Aviso discreto no canto da tela (`desktop/uDeskRemoteNotice.pas`): janela flutuante compacta (sem roubar foco) exibida no canto inferior direito do host sempre que uma sessão remota por senha estiver conectada, informando que há alguém logado remotamente e o IP remoto.
+- Otimização do streaming em Modo Ponte (`server/api/Api.php`, `desktop/uDeskHTTP.pas`, `desktop/uDeskRelay.pas`): fast-path no servidor sem lock global (`api_mutex`) e com `X-Last-Frame-Id` para evitar redownload de quadros repetidos, conexões WinHTTP persistentes (keep-alive), threads separadas de vídeo e entrada, coalescência de movimentos do mouse e detecção de mudança na tela para pular quadros idênticos.
+
 ## 0.6.8 — 14/11/2026
 
 - Botão **Transferir arquivos** na barra do visualizador, com layout que acompanha a largura da janela, e no painel da sessão ativa da tela principal.

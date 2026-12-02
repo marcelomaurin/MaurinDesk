@@ -33,6 +33,8 @@ check($st===200,'host publishes relay frame');
 [$st,$r]=callApi('GET',$route.'/relay_frame',[],$client);
 check($st===200 && $r['data']['frame_id']===7 && $r['data']['frame_data']===$frame['frame_data'],
     'viewer can receive first image with non-one sequence');
+[$st,$r]=$api->handle('GET',$route.'/relay_frame',['authorization'=>'Bearer '.$client['device_token'],'x-last-frame-id'=>'7']);
+check($st===200 && $r['data']['status']==='unchanged' && $r['data']['frame_data']==='','viewer skips duplicate frame download');
 callApi('GET',$route.'/relay_frame',[],$client);
 [$st,$r]=callApi('GET',$route,[],$host);
 $comm=$r['data']['communication'];

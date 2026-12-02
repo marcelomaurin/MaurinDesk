@@ -1,11 +1,11 @@
 ﻿{
-    "version":  "0.6.8",
+    "version":  "0.6.9",
     "platform":  "windows-x64",
     "filename":  "MaurinDesk.exe",
-    "bytes":  29259505,
-    "sha256":  "34e2a100c8b66e2567c20953a864ace25a0ccfa0860a89c3871b89c2df7be769",
+    "bytes":  29571530,
+    "sha256":  "062977e687196c5959beec571976210327608d74f42ba9e2534b94d9d29c77cf",
     "lazarus":  "4.6",
     "fpc":  "3.2.2",
-    "build_date":  "2026-11-16",
-    "stage":  "bidirectional-file-manager"
+    "build_date":  "2026-12-02",
+    "stage":  "remote-password-access"
 }

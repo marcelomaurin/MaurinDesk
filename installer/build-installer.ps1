@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
     [string]$OpenSslBin = 'C:\Program Files\OpenSSL-Win64\bin'
 )
@@ -6,6 +6,16 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
+    if (-not (Test-Path -LiteralPath $Iscc)) {
+        $candidates = @(
+            'C:\Program Files\Inno Setup 7\ISCC.exe',
+            'C:\Program Files (x86)\Inno Setup 7\ISCC.exe',
+            'C:\Program Files\Inno Setup 6\ISCC.exe',
+            'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+        )
+        $found = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($found) { $Iscc = $found }
+    }
     if (-not (Test-Path -LiteralPath $Iscc)) {
         throw "Inno Setup (ISCC.exe) não encontrado em: $Iscc"
     }

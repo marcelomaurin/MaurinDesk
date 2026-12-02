@@ -5,11 +5,11 @@ uses Classes, SysUtils, DateUtils, Forms, Controls, StdCtrls, ExtCtrls, Dialogs,
   Graphics, Menus, Clipbrd, IniFiles, md5, LCLIntf,
   fpjson, jsonparser, airemoteidentity, airemotesignaling,
   uDeskProtocol, uScreenCapture, uDeskStream, uRemoteViewer, uDeskRelay, uDeskI18n, uDeskFirewall,
-  uDeskFiles, uDeskFileManager, uDeskHTTP, uDeskClipboard, uDeskUI, setmain, uDeskSettings, uDeskUpdate;
+  uDeskFiles, uDeskFileManager, uDeskHTTP, uDeskClipboard, uDeskUI, setmain, uDeskSettings, uDeskUpdate, uDeskRemoteNotice;
 
 type
   TMainForm = class;
-  TOperation = (opRegister, opPoll, opConnect, opAcceptView, opAcceptControl, opReject, opClose, opHealth, opSendLog);
+  TOperation = (opRegister, opPoll, opConnect, opAuthSession, opAcceptView, opAcceptControl, opReject, opClose, opHealth, opSendLog);
 
   { TAPIWorker }
   TAPIWorker = class(TThread)
@@ -25,6 +25,9 @@ type
     StreamPort: Integer;
     CloseReason: string;
     AllowLocal, Control: Boolean;
+    RemoteAccessEnabled, SyncRemotePassword: Boolean;
+    RemotePasswordHash: string;
+    HeartbeatRemoteEnabled, HeartbeatRemoteConfigured: Boolean;
     Data: TJSONObject;
     constructor Create(AOwner: TMainForm);
     destructor Destroy; override;
@@ -75,6 +78,10 @@ type
     FRequestedCloseReason: string;
     FTransferMenu: TPopupMenu;
     FBtnTransfer: TDeskButton;
+    FRemoteNotice: TDeskRemoteNotice;
+    FRemoteAccessNeedsSync: Boolean;
+    FRemotePasswordHashInput: string;
+    FPasswordPromptOpen: Boolean;
     procedure BuildModernLayout;
     procedure LayoutModern(Sender: TObject);
     procedure NavigationClick(Sender: TObject);
@@ -207,6 +214,12 @@ type
     procedure ViewerClosed(Sender: TObject);
     procedure StopStreaming;
     procedure StartRelayStreaming;
+    procedure EnsureHostStreaming;
+    procedure OpenControllerViewer(Session: TJSONObject);
+    function ExtractRemoteIPFromSession(Session: TJSONObject): string;
+    procedure UpdateRemoteNotice(Session: TJSONObject);
+    procedure UpdatePollingInterval;
+    procedure PromptSessionPassword(Data: PtrInt);
     procedure StartClipboard(Session: TJSONObject);
     procedure StartFiles(Session: TJSONObject);
     procedure FileEvent(Sender: TObject; Data: TJSONObject);
@@ -303,7 +316,9 @@ begin
             C.DeviceToken := Identity.Get('device_token', '');
             if (C.DeviceToken <> '') and (Identity.Get('public_key', '') <> '') then begin
               try
-                J := DeskHeartbeat(URL,C.DeviceToken,DESK_VERSION,AllowLocal);
+                J := DeskHeartbeat(URL,C.DeviceToken,DESK_VERSION,AllowLocal,RemoteAccessEnabled,RemotePasswordHash,True);
+                HeartbeatRemoteEnabled := J.Get('remote_access_enabled', False);
+                HeartbeatRemoteConfigured := J.Get('remote_access_configured', False);
                 J.Free;
                 R := TJSONObject.Create([
                   'device_token', C.DeviceToken,
@@ -321,8 +336,15 @@ begin
                 Identity.Get('registration_secret', ''),
                 GetEnvironmentVariable('COMPUTERNAME'),
                 'windows',
-                '0.6.8'
+                DESK_VERSION
               );
+              try
+                J := DeskHeartbeat(URL,R.Get('device_token',''),DESK_VERSION,AllowLocal,RemoteAccessEnabled,RemotePasswordHash,True);
+                HeartbeatRemoteEnabled := J.Get('remote_access_enabled', False);
+                HeartbeatRemoteConfigured := J.Get('remote_access_configured', False);
+                J.Free;
+              except
+              end;
             end;
             try
               Identity.Delete('device_token');
@@ -347,7 +369,9 @@ begin
         end;
 
         opPoll: begin
-          J := DeskHeartbeat(URL,C.DeviceToken,DESK_VERSION,AllowLocal);
+          J := DeskHeartbeat(URL,C.DeviceToken,DESK_VERSION,AllowLocal,RemoteAccessEnabled,RemotePasswordHash,SyncRemotePassword);
+          HeartbeatRemoteEnabled := J.Get('remote_access_enabled', False);
+          HeartbeatRemoteConfigured := J.Get('remote_access_configured', False);
           J.Free;
           try
             J := C.AnnounceEndpoint(StreamPort, 'tcp', GetLocalIPAddress);
@@ -370,7 +394,8 @@ begin
           end;
         end;
 
-        opConnect: Data := DeskRequestSession(URL, Token, RemoteKey, AllowLocal, Control);
+        opConnect: Data := DeskRequestSession(URL, Token, RemoteKey, AllowLocal, Control, RemotePasswordHash);
+        opAuthSession: Data := DeskAuthenticateSession(URL, Token, SessionId, RemotePasswordHash, AllowLocal);
         opAcceptView: begin
           Data := C.Decide(SessionId, True, False);
           try
@@ -447,7 +472,7 @@ begin
   FNavConnect.Selected := True;
   FBannerPanel := Panel(FSidebar); FBannerPanel.Align := alBottom; FBannerPanel.Height := 100;
   FBannerTitleLabel := LabelAt(FBannerPanel,'MaurinDesk',20,12,160,22,11,True);
-  FBannerBuildLabel := LabelAt(FBannerPanel,'v0.6.8',20,36,160,20,9);
+  FBannerBuildLabel := LabelAt(FBannerPanel,'v0.6.9',20,36,160,20,9);
   FBannerWebLabel := LabelAt(FBannerPanel,'maurinsoft.com.br',20,61,160,20,9);
   FBannerWebLabel.Font.Color := RGBToColor(126,135,151);
   FContentArea := Panel(Self); FContentArea.Align := alClient; FContentArea.Color := RGBToColor(248,249,252);
@@ -620,7 +645,7 @@ begin
   if FFiles=nil then begin
     ShowMessage('A sessao atual foi aceita sem acesso aos arquivos.'+#13#10+
       'Inicie uma nova conexao e aceite "Controle + arquivos" no computador remoto.'+#13#10+
-      'Use a versao 0.6.8 nos dois computadores e publique a API 0.9 na hospedagem.'); Exit;
+      'Use a versao 0.6.9 nos dois computadores e publique a API 0.10 na hospedagem.'); Exit;
   end;
   if FFiles.Finished then begin ShowMessage('O servico de arquivos foi interrompido. Consulte o registro de conexao e reconecte.'); Exit; end;
   if FFileManager=nil then begin FFileManager:=TDeskFileManager.CreateManager(Self,FFiles); end;
@@ -704,7 +729,7 @@ var
   NeedsElev: Boolean;
 begin
   inherited CreateNew(AOwner);
-  Caption := 'MaurinDesk v0.6.8 — Conexão Remota Assistida';
+  Caption := 'MaurinDesk v0.6.9 — Conexão Remota Assistida';
   SetBounds(100, 60, 1220, 840);
   Constraints.MinWidth := 1000;
   Constraints.MinHeight := 700;
@@ -757,12 +782,14 @@ begin
   FCardPopupMenu.Items.Add(MI);
 
   BuildModernLayout;
+  FRemoteNotice := TDeskRemoteNotice.CreateNotice(Self);
+  FRemoteAccessNeedsSync := True;
   UpdateServerLabels;
   LoadFavorites;
   ApplyLanguage;
 
   // Initial Log messages
-  LogMsg('MaurinDesk v0.6.8 (Build 2026-11-14) inicializado.');
+  LogMsg('MaurinDesk v0.6.9 (Build 2026-12-02) inicializado.');
   LogMsg('Servidor configurado: ' + FURL);
   LogMsg('Perfil local: ' + FProfile);
 
@@ -779,7 +806,7 @@ begin
 
   // Polling timer
   FTimer := TTimer.Create(Self);
-  FTimer.Interval := 15000;
+  UpdatePollingInterval;
   FTimer.OnTimer := @Tick;
   FTimer.Enabled := not (DeskOption('--ui-preview') or DeskOption('--render-preview') or DeskOption('--self-test'));
   FUpdateTimer := TTimer.Create(Self); FUpdateTimer.Interval := 30000;
@@ -810,6 +837,7 @@ begin
     FWorker.Free;
   end;
   FIncomingIds.Free;
+  FreeAndNil(FRemoteNotice);
   if FSetMain <> nil then begin
     if not (DeskOption('--ui-preview') or DeskOption('--render-preview') or DeskOption('--self-test')) then SaveConfig;
     FreeAndNil(FSetMain);
@@ -1000,7 +1028,7 @@ begin
   if FBusy then
   begin
     // Enfileira ações do usuário para não perder cliques se o poll estiver ativo
-    if Operation in [opConnect, opAcceptView, opAcceptControl, opReject, opClose] then
+    if Operation in [opConnect, opAuthSession, opAcceptView, opAcceptControl, opReject, opClose] then
     begin
       FPendingOp := Operation;
       FPendingId := Id;
@@ -1031,6 +1059,17 @@ begin
   FWorker.AllowLocal := FAllowLocal;
   FWorker.Control := True;
   FWorker.StreamPort := FStreamPort;
+  FWorker.RemoteAccessEnabled := (FSetMain <> nil) and FSetMain.AllowRemoteAccess and (Trim(FSetMain.RemoteAccessPassword) <> '');
+  FWorker.SyncRemotePassword := FRemoteAccessNeedsSync or (Operation = opRegister);
+  if (Operation in [opRegister, opPoll]) and FWorker.SyncRemotePassword then begin
+    if FWorker.RemoteAccessEnabled then
+      FWorker.RemotePasswordHash := DeskRemotePasswordDigest(FSetMain.RemoteAccessPassword)
+    else
+      FWorker.RemotePasswordHash := '';
+  end else if Operation in [opConnect, opAuthSession] then begin
+    FWorker.RemotePasswordHash := FRemotePasswordHashInput;
+    FRemotePasswordHashInput := '';
+  end;
   FWorker.CloseReason:=FRequestedCloseReason;
   if FWorker.CloseReason='' then FWorker.CloseReason:='local_stop';
   if Operation = opPoll then
@@ -1040,6 +1079,7 @@ begin
     opRegister: LogMsg('[REQ] Registrando máquina em: ' + FURL + '/devices...');
     opPoll: LogMsg('[REQ] Polling presença / pedidos em: ' + FURL + '...');
     opConnect: LogMsg('[REQ] Solicitando sessão para ' + FormatDeskKey(FTarget.Text) + '...');
+    opAuthSession: LogMsg('[REQ] Autenticando sessão por senha...');
     opHealth: LogMsg('[REQ] Testando rota /health em: ' + FURL + '...');
     opClose: LogMsg('[REQ] Encerrando sessão ' + Id + '...');
     opSendLog: LogMsg('[REQ] Enviando relatório de diagnóstico ao servidor...');
@@ -1052,9 +1092,10 @@ end;
 procedure TMainForm.Finished(W: TAPIWorker);
 var
   A, Grants, Events: TJSONArray;
-  J, CommObj, HostObj, RequesterObj, LastEvent, ClosedBy: TJSONObject;
+  J, ActiveObj, CommObj, HostObj, RequesterObj, LastEvent, ClosedBy: TJSONObject;
   State, ReqKey, ReqName, CommStatus: string;
   I: Integer;
+  WantRemote: Boolean;
 begin
   // Diagnostic uploads are independent workers and must not release the session worker's busy state.
   if W.Operation=opSendLog then begin
@@ -1086,6 +1127,12 @@ begin
     if W.Operation <> opSendLog then
       SendFailureLogToServer('API_ERROR', W.Failure);
 
+    if (W.Operation = opAuthSession) and (Pos('INVALID_PASSWORD', W.Failure) > 0) then begin
+      ShowMessage('Senha de acesso remoto incorreta.');
+      if (FSessionId <> '') and not FPasswordPromptOpen then
+        Application.QueueAsyncCall(@PromptSessionPassword, 0);
+    end;
+
     if FHasPendingOp then Application.QueueAsyncCall(@ProcessPendingOperation,0);
     Exit;
   end;
@@ -1100,12 +1147,22 @@ begin
       FSidebarStatus.Font.Color := RGBToColor(34, 197, 94);
       FServerStatusLabel.Caption := '● Conectado ao servidor'; FServerStatusLabel.Font.Color := RGBToColor(29,157,83);
       FStatusMsgLabel.Caption := 'Máquina registrada. Chave: ' + FormatDeskKey(FRawPublicKey);
+      WantRemote := (FSetMain <> nil) and FSetMain.AllowRemoteAccess and (Trim(FSetMain.RemoteAccessPassword) <> '');
+      FRemoteAccessNeedsSync := WantRemote and (not W.HeartbeatRemoteEnabled or not W.HeartbeatRemoteConfigured);
       LogMsg('[SUCESSO] Registrado no servidor! Sua chave é: ' + FormatDeskKey(FRawPublicKey) +
         ' | Token: ' + Copy(FToken, 1, 8) + '...');
     end;
 
     opPoll: begin
       FServerStatusLabel.Caption:='● Conectado ao servidor'; FServerStatusLabel.Font.Color:=RGBToColor(29,157,83);
+      WantRemote := (FSetMain <> nil) and FSetMain.AllowRemoteAccess and (Trim(FSetMain.RemoteAccessPassword) <> '');
+      if WantRemote and (not W.HeartbeatRemoteEnabled or not W.HeartbeatRemoteConfigured) then
+        FRemoteAccessNeedsSync := True
+      else if (not WantRemote) and W.HeartbeatRemoteEnabled then
+        FRemoteAccessNeedsSync := True
+      else
+        FRemoteAccessNeedsSync := False;
+
       A := W.Data.Arrays['items'];
       FIncomingIds.Clear;
       if A.Count > 0 then begin
@@ -1127,6 +1184,33 @@ begin
         LogMsg('[PEDIDO RECEBIDO] ' + ReqKey + ' (' + ReqName + ') solicitou acesso.');
       end else
         FIncomingPanel.Visible := False;
+
+      ActiveObj := TJSONObject(W.Data.Find('active_session'));
+      if (FSessionId = '') and (ActiveObj <> nil) and not FIsController and not FStoppingSession then begin
+        State := ActiveObj.Get('state', '');
+        if (State = 'accepted') or (State = 'connecting') or (State = 'active') then begin
+          FSessionId := ActiveObj.Get('id', '');
+          FIsController := False;
+          FStoppingSession := False;
+          Grants := ActiveObj.Arrays['granted_permissions'];
+          FSessionCanControl := False;
+          if Grants <> nil then
+            for I := 0 to Grants.Count - 1 do
+              if (Grants.Strings[I] = 'input.mouse') or (Grants.Strings[I] = 'input.keyboard') then
+                FSessionCanControl := True;
+          FBtnSessionFiles.Enabled := True;
+          FActiveSessionText.Caption := 'Sessão: ' + State + ' (Conectado)';
+          FActiveSessionPanel.Visible := True;
+          FIncomingPanel.Visible := False;
+          FStatusMsgLabel.Caption := 'Sessão iniciada: ' + State;
+          LogMsg('[ACESSO REMOTO] Sessão ' + FSessionId + ' iniciada (modo=' +
+            ActiveObj.Get('auth_mode', 'consent') + ', IP=' + ExtractRemoteIPFromSession(ActiveObj) + ').');
+          StartClipboard(ActiveObj); StartFiles(ActiveObj);
+          EnsureHostStreaming;
+          UpdateRemoteNotice(ActiveObj);
+          UpdatePollingInterval;
+        end;
+      end;
 
       J := TJSONObject(W.Data.Find('current_session'));
       if J <> nil then begin
@@ -1161,41 +1245,13 @@ begin
         end;
 
         // Se a sessão foi aceita e este computador é o controlador, conecta ao stream e abre o Viewer!
-        if (State = 'accepted') and FIsController and (FRemoteViewer = nil) and not FStoppingSession then begin
-          begin
-            Grants := J.Arrays['granted_permissions'];
-            FSessionCanControl := False;
-            if Grants <> nil then
-              for I := 0 to Grants.Count - 1 do
-                if (Grants.Strings[I] = 'input.mouse') or (Grants.Strings[I] = 'input.keyboard') then
-                  FSessionCanControl := True;
-            FRemoteViewer := TfRemoteViewer.CreateViewer(Self, FTarget.Text, FSessionCanControl, nil);
-            FRemoteViewer.OnCloseSession := @ViewerClosed;
-            FRemoteViewer.OnOpenFileManager:=@FileTransferMenuClick; FRemoteViewer.OnSendFiles:=@QueueSelectedFiles; FRemoteViewer.OnOpenReceived:=@OpenReceivedFiles;
-            FRemoteViewer.Show;
-            LogMsg('[VIEWER] Janela do visualizador remoto aberta!');
-
-            // Relay-first: a primeira imagem nao depende de portas TCP de entrada.
-            // P2P permanece disponivel no codigo para uma futura troca de transporte
-            // somente depois que o primeiro quadro for confirmado.
-            LogMsg('[PONTE] Modo relay-first: iniciando imagem via HTTPS, sem tentativa P2P.');
-            StartRelayStreaming;
-          end;
-        end;
+        if (State = 'accepted') and FIsController and (FRemoteViewer = nil) and not FStoppingSession then
+          OpenControllerViewer(J);
 
         // Se a sessão foi aceita e este computador é o host, garante que o stream server e a ponte estão ativos
         if (State = 'accepted') and not FIsController and not FStoppingSession then begin
-          if FStreamServer = nil then begin
-            FStreamServer := TDeskStreamServer.Create(FStreamPort, FSessionCanControl, FSessionId, FToken);
-            FStreamServer.OnLog := @HandleStreamLog;
-            FStreamServer.Start;
-          end;
-          if FRelayHost = nil then begin
-            FRelayHost := TDeskRelayHost.Create(FURL, FToken, FSessionId, FAllowLocal);
-            FRelayHost.OnLog := @HandleStreamLog;
-            FRelayHost.Start;
-            LogMsg('[PONTE HOST] Transmissão em Modo Ponte ativada em segundo plano.');
-          end;
+          EnsureHostStreaming;
+          UpdateRemoteNotice(J);
         end;
 
         if (State = 'closed') or (State = 'expired') or (State = 'rejected') or (State = 'cancelled') then begin
@@ -1206,12 +1262,14 @@ begin
           FIsController := False;
           FActiveSessionPanel.Visible := False;
           StopStreaming;
+          UpdatePollingInterval;
           NameRemote;
         end;
-      end else begin
+      end else if FSessionId = '' then begin
         FActiveSessionPanel.Visible := False;
         FIsController := False;
         StopStreaming;
+        UpdatePollingInterval;
       end;
 
       FStatusMsgLabel.Caption := 'Online. ' + IntToStr(A.Count) + ' pedido(s) pendente(s).';
@@ -1220,12 +1278,40 @@ begin
 
     opConnect: begin
       FSessionId := W.Data.Get('id', '');
-      FBtnSessionFiles.Enabled:=False;
-      FActiveSessionText.Caption := 'Sessão: ' + W.Data.Get('state', '') + ' (Aguardando aceite)';
-      FActiveSessionPanel.Visible := True;
+      State := W.Data.Get('state', '');
+      FBtnSessionFiles.Enabled := (State = 'accepted') or (State = 'active') or (State = 'connecting');
       FIncomingPanel.Visible := False;
-      FStatusMsgLabel.Caption := 'Sessão solicitada: ' + W.Data.Get('state', '');
-      LogMsg('[CONECTADO] Sessão ID ' + FSessionId + ' iniciada. Estado: ' + W.Data.Get('state', ''));
+      FStatusMsgLabel.Caption := 'Sessão solicitada: ' + State;
+      LogMsg('[CONECTADO] Sessão ID ' + FSessionId + ' iniciada. Estado: ' + State);
+      UpdatePollingInterval;
+      if State = 'accepted' then begin
+        FActiveSessionText.Caption := 'Sessão: ' + State + ' (Conectado)';
+        FActiveSessionPanel.Visible := True;
+        RememberRemote;
+        StartClipboard(W.Data); StartFiles(W.Data);
+        OpenControllerViewer(W.Data);
+      end else begin
+        FActiveSessionText.Caption := 'Sessão: ' + State + ' (Aguardando aceite)';
+        FActiveSessionPanel.Visible := True;
+        if W.Data.Get('remote_access_available', False) and not FPasswordPromptOpen then
+          Application.QueueAsyncCall(@PromptSessionPassword, 0);
+      end;
+    end;
+
+    opAuthSession: begin
+      State := W.Data.Get('state', '');
+      FBtnSessionFiles.Enabled := (State = 'accepted') or (State = 'active') or (State = 'connecting');
+      FActiveSessionText.Caption := 'Sessão: ' + State + ' (Conectado)';
+      FActiveSessionPanel.Visible := True;
+      FStatusMsgLabel.Caption := 'Sessão autenticada por senha: ' + State;
+      LogMsg('[ACESSO REMOTO] Sessão ' + FSessionId + ' autorizada por senha.');
+      if State = 'accepted' then begin
+        RememberRemote;
+        StartClipboard(W.Data); StartFiles(W.Data);
+        if FIsController and (FRemoteViewer = nil) and not FStoppingSession then
+          OpenControllerViewer(W.Data);
+      end;
+      UpdatePollingInterval;
     end;
 
     opAcceptView, opAcceptControl: begin
@@ -1241,20 +1327,9 @@ begin
       // Armazena a permissão explicitamente decidida pelo usuário no consentimento
       FSessionCanControl := (W.Operation = opAcceptControl);
       StartClipboard(W.Data); StartFiles(W.Data);
-
-      // Inicia servidor de captura de tela no Host com controle rigoroso e autenticação por token
-      if FStreamServer = nil then begin
-        FStreamServer := TDeskStreamServer.Create(FStreamPort, FSessionCanControl, FSessionId, FToken);
-        FStreamServer.OnLog := @HandleStreamLog;
-        FStreamServer.Start;
-      end;
-      // Inicia retaguarda do Modo Ponte no Servidor
-      if FRelayHost = nil then begin
-        FRelayHost := TDeskRelayHost.Create(FURL, FToken, FSessionId, FAllowLocal);
-        FRelayHost.OnLog := @HandleStreamLog;
-        FRelayHost.Start;
-        LogMsg('[PONTE HOST] Transmissão em Modo Ponte ativada em segundo plano.');
-      end;
+      EnsureHostStreaming;
+      UpdateRemoteNotice(W.Data);
+      UpdatePollingInterval;
     end;
 
     opReject: begin
@@ -1268,6 +1343,7 @@ begin
       FIsController := False;
       FActiveSessionPanel.Visible := False;
       StopStreaming;
+      UpdatePollingInterval;
       FStatusMsgLabel.Caption := 'Sessão encerrada.';
       LogMsg('[SESSÃO] Sessão encerrada com sucesso.');
       NameRemote;
@@ -1358,6 +1434,7 @@ begin
   if FStoppingStreams then Exit;
   FStoppingStreams:=True;
   try
+  if FRemoteNotice <> nil then FRemoteNotice.HideNotice;
   if FFileManager<>nil then begin FFileManager.Bind(nil); FreeAndNil(FFileManager); end;
   if FFiles<>nil then begin FFiles.OnEvent:=nil; FFiles.Terminate; FFiles.WaitFor; FreeAndNil(FFiles); end;
   if FClipboardThread <> nil then begin
@@ -1426,6 +1503,138 @@ begin
       Exit;
     end;
   FDiscSubtitle.Caption:='Área de transferência não autorizada nesta sessão.';
+end;
+
+procedure TMainForm.EnsureHostStreaming;
+begin
+  if FStreamServer = nil then begin
+    FStreamServer := TDeskStreamServer.Create(FStreamPort, FSessionCanControl, FSessionId, FToken);
+    FStreamServer.OnLog := @HandleStreamLog;
+    FStreamServer.Start;
+  end;
+  if FRelayHost = nil then begin
+    FRelayHost := TDeskRelayHost.Create(FURL, FToken, FSessionId, FAllowLocal);
+    FRelayHost.OnLog := @HandleStreamLog;
+    FRelayHost.Start;
+    LogMsg('[PONTE HOST] Transmissão em Modo Ponte ativada em segundo plano.');
+  end;
+end;
+
+procedure TMainForm.OpenControllerViewer(Session: TJSONObject);
+var Grants: TJSONArray; I: Integer;
+begin
+  if (Session = nil) or (FRemoteViewer <> nil) or FStoppingSession then Exit;
+  Grants := Session.Arrays['granted_permissions'];
+  FSessionCanControl := False;
+  if Grants <> nil then
+    for I := 0 to Grants.Count - 1 do
+      if (Grants.Strings[I] = 'input.mouse') or (Grants.Strings[I] = 'input.keyboard') then
+        FSessionCanControl := True;
+  FRemoteViewer := TfRemoteViewer.CreateViewer(Self, FTarget.Text, FSessionCanControl, nil);
+  FRemoteViewer.OnCloseSession := @ViewerClosed;
+  FRemoteViewer.OnOpenFileManager := @FileTransferMenuClick;
+  FRemoteViewer.OnSendFiles := @QueueSelectedFiles;
+  FRemoteViewer.OnOpenReceived := @OpenReceivedFiles;
+  FRemoteViewer.Show;
+  LogMsg('[VIEWER] Janela do visualizador remoto aberta!');
+  // Relay-first: a primeira imagem nao depende de portas TCP de entrada.
+  LogMsg('[PONTE] Modo relay-first: iniciando imagem via HTTPS, sem tentativa P2P.');
+  StartRelayStreaming;
+end;
+
+function TMainForm.ExtractRemoteIPFromSession(Session: TJSONObject): string;
+var CommObj, ReqObj: TJSONObject;
+begin
+  Result := '';
+  if Session = nil then Exit;
+  Result := Trim(Session.Get('requester_ip', ''));
+  if (Result = '') or (LowerCase(Result) = 'unknown') then begin
+    CommObj := TJSONObject(Session.Find('communication'));
+    if CommObj <> nil then begin
+      ReqObj := TJSONObject(CommObj.Find('requester'));
+      if ReqObj <> nil then begin
+        Result := Trim(ReqObj.Get('observed_ip', ''));
+        if (Result = '') or (LowerCase(Result) = 'unknown') then
+          Result := Trim(ReqObj.Get('local_ip', ''));
+      end;
+    end;
+  end;
+end;
+
+procedure TMainForm.UpdateRemoteNotice(Session: TJSONObject);
+var State, Mode, RemoteIP: string;
+begin
+  if FRemoteNotice = nil then Exit;
+  if FIsController or (FSessionId = '') or (Session = nil) or FStoppingSession then begin
+    FRemoteNotice.HideNotice;
+    Exit;
+  end;
+  State := Session.Get('state', '');
+  Mode := Session.Get('auth_mode', 'consent');
+  if (Mode = 'password') and ((State = 'accepted') or (State = 'connecting') or (State = 'active')) then begin
+    RemoteIP := ExtractRemoteIPFromSession(Session);
+    FRemoteNotice.ShowNotice(RemoteIP);
+  end else
+    FRemoteNotice.HideNotice;
+end;
+
+procedure TMainForm.UpdatePollingInterval;
+begin
+  if FTimer = nil then Exit;
+  if (FSessionId <> '') or ((FSetMain <> nil) and FSetMain.AllowRemoteAccess) then
+    FTimer.Interval := 5000
+  else
+    FTimer.Interval := 15000;
+end;
+
+procedure TMainForm.PromptSessionPassword(Data: PtrInt);
+var Dlg: TForm; Lbl: TLabel; Edt: TEdit; BtnOk, BtnCancel: TButton; Pw: string;
+  function L(const PT, EN, ES: string): string;
+  begin case GetDeskLanguage of dlEnglish: Result:=EN; dlSpanish: Result:=ES; else Result:=PT; end; end;
+begin
+  if FClosing or (FSessionId = '') or FPasswordPromptOpen then Exit;
+  FPasswordPromptOpen := True;
+  try
+    Dlg := TForm.CreateNew(Self);
+    try
+      Dlg.Caption := L('Acesso remoto por senha', 'Remote access password', 'Acceso remoto por contraseña');
+      Dlg.Position := poScreenCenter; Dlg.BorderStyle := bsDialog;
+      Dlg.ClientWidth := 430; Dlg.ClientHeight := 180;
+      Dlg.Font.Name := 'Segoe UI'; Dlg.Font.Size := 10;
+      Dlg.Color := RGBToColor(248, 249, 252);
+
+      Lbl := TLabel.Create(Dlg); Lbl.Parent := Dlg; Lbl.AutoSize := False; Lbl.WordWrap := True;
+      Lbl.SetBounds(20, 16, 390, 42); Lbl.Font.Size := 9;
+      Lbl.Caption := L(
+        'Este computador permite acesso remoto por senha. Informe a senha para conectar agora ou aguarde o aceite na tela.',
+        'This computer allows password remote access. Enter the password to connect now or wait for on-screen approval.',
+        'Este equipo permite acceso remoto por contraseña. Ingrese la contraseña para conectar ahora o espere confirmación.');
+
+      Edt := TEdit.Create(Dlg); Edt.Parent := Dlg; Edt.SetBounds(20, 68, 390, 30);
+      Edt.PasswordChar := '*'; Edt.MaxLength := 128;
+
+      BtnCancel := TButton.Create(Dlg); BtnCancel.Parent := Dlg; BtnCancel.SetBounds(130, 120, 150, 36);
+      BtnCancel.Caption := L('Aguardar aceite', 'Wait approval', 'Esperar aceite');
+      BtnCancel.ModalResult := mrCancel; BtnCancel.Cancel := True;
+
+      BtnOk := TButton.Create(Dlg); BtnOk.Parent := Dlg; BtnOk.SetBounds(290, 120, 120, 36);
+      BtnOk.Caption := L('Conectar', 'Connect', 'Conectar');
+      BtnOk.ModalResult := mrOK; BtnOk.Default := True;
+
+      Dlg.ActiveControl := Edt;
+      if (Dlg.ShowModal = mrOK) and not FClosing and (FSessionId <> '') then begin
+        Pw := Edt.Text;
+        if Trim(Pw) <> '' then begin
+          FRemotePasswordHashInput := DeskRemotePasswordDigest(Pw);
+          Start(opAuthSession, FSessionId);
+        end;
+      end;
+    finally
+      Dlg.Free;
+    end;
+  finally
+    FPasswordPromptOpen := False;
+  end;
 end;
 
 procedure TMainForm.StartRelayStreaming;
@@ -1499,7 +1708,9 @@ begin
   FLogTitleLabel.Caption := Text('⌄  Diagnóstico da conexão','⌄  Connection diagnostics','⌄  Diagnóstico de conexión');
   FBtnTestConn.Caption := _T(strBtnTestConn); FBtnCopyLog.Caption := _T(strBtnCopyLog);
   FBtnClearLog.Caption := _T(strBtnClearLog); FBtnSendLog.Caption := Text('Enviar diagnóstico','Send diagnostics','Enviar diagnóstico');
-  FBannerBuildLabel.Caption := 'v'+DESK_VERSION; LayoutModern(Self);
+  FBannerBuildLabel.Caption := 'v'+DESK_VERSION;
+  if FRemoteNotice <> nil then FRemoteNotice.UpdateLanguage;
+  LayoutModern(Self);
 end;
 
 procedure TMainForm.BtnLangClick(Sender: TObject);
@@ -1547,12 +1758,15 @@ begin
   if FBusy then begin ShowMessage('Aguarde a comunicação atual terminar para alterar as configurações.'); Exit; end;
   if EditDeskSettings(FSetMain) then begin
     LoadConfig; ApplyLanguage; UpdateServerLabels;
+    FRemoteAccessNeedsSync := True;
+    UpdatePollingInterval;
     if FUpdateTimer<>nil then FUpdateTimer.Enabled:=FSetMain.AutoUpdate;
     if OldURL<>FURL then begin
       FProfile:=IncludeTrailingPathDelimiter(GetAppConfigDir(False))+MD5Print(MD5String(FURL))+DirectorySeparator;
       ForceDirectories(FProfile); FIdentityFile:=FProfile+'identity.dat'; FToken:=''; FRawPublicKey:='';
       FKeyTextLabel.Caption:='--- --- ----'; LoadFavorites; Start(opRegister);
-    end;
+    end else if (FToken <> '') and not FBusy then
+      Start(opPoll);
   end;
 end;
 

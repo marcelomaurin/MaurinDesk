@@ -1,11 +1,11 @@
 ﻿{
-    "version":  "0.6.8",
+    "version":  "0.6.9",
     "platform":  "windows-x64",
     "filename":  "MaurinDesk.exe",
     "download_url":  "https://raw.githubusercontent.com/marcelomaurin/MaurinDesk/fila/bin/MaurinDesk.exe",
-    "bytes":  29259505,
-    "sha256":  "34e2a100c8b66e2567c20953a864ace25a0ccfa0860a89c3871b89c2df7be769",
-    "build_date":  "2026-11-16",
-    "minimum_api_schema":  "0.9",
-    "release_notes":  "Transferir arquivos acessivel na barra responsiva do visualizador e na sessao ativa, com envio e recebimento para a pasta escolhida."
+    "bytes":  29571530,
+    "sha256":  "062977e687196c5959beec571976210327608d74f42ba9e2534b94d9d29c77cf",
+    "build_date":  "2026-12-02",
+    "minimum_api_schema":  "0.10",
+    "release_notes":  "Configuracao de acesso remoto por senha (flag e senha protegida) e aviso discreto no canto da tela com IP remoto quando conectado por senha."
 }
